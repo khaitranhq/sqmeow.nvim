@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
+use azure_core::credentials::TokenCredential;
+use azure_identity::AzureCliCredential;
 use futures_util::TryStreamExt;
 use sqmeow_db::adapter::Adapter;
 use sqmeow_db::adapter::Dialect;
@@ -37,6 +39,12 @@ use tokio_util::{
 };
 
 type Connection = Client<Compat<TcpStream>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Authentication {
+    Sql,
+    AzureCli,
+}
 
 enum Execution<'a> {
     Plain,
@@ -83,6 +91,7 @@ fn parameter_declarations(values: &[Value]) -> Option<String> {
 
 pub struct MsSqlAdapter {
     config: Config,
+    authentication: Authentication,
     connection: Mutex<Option<Connection>>,
     list_databases: bool,
 }
@@ -93,7 +102,7 @@ impl std::fmt::Debug for MsSqlAdapter {
     }
 }
 
-fn parse_url(input: &str, database: Option<&str>) -> Result<(Config, bool)> {
+fn parse_url(input: &str, database: Option<&str>) -> Result<(Config, Authentication, bool)> {
     let decode = crate::conn::decode;
     let url = url::Url::parse(input).map_err(|_| Error::driver("invalid MSSQL URL"))?;
     if !matches!(url.scheme(), "mssql" | "sqlserver") || url.fragment().is_some() {
@@ -109,13 +118,7 @@ fn parse_url(input: &str, database: Option<&str>) -> Result<(Config, bool)> {
     );
     config.port(url.port().unwrap_or(1433));
     let user = decode(url.username())?;
-    if user.is_empty() {
-        return Err(Error::driver("MSSQL requires a SQL authentication user"));
-    }
-    config.authentication(AuthMethod::sql_server(
-        user,
-        decode(url.password().unwrap_or(""))?,
-    ));
+    let password = url.password().map(decode).transpose()?;
     config.application_name("sqmeow.nvim");
     config.encryption(EncryptionLevel::Required);
     let name = database
@@ -125,6 +128,7 @@ fn parse_url(input: &str, database: Option<&str>) -> Result<(Config, bool)> {
         config.database(&name);
     }
     let mut trust = false;
+    let mut authentication = Authentication::Sql;
     let mut ca = None;
     let mut seen = std::collections::HashSet::new();
     for (key, value) in url.query_pairs() {
@@ -132,6 +136,13 @@ fn parse_url(input: &str, database: Option<&str>) -> Result<(Config, bool)> {
             return Err(Error::driver(format!("duplicate MSSQL option: {key}")));
         }
         match key.as_ref() {
+            "auth" => {
+                authentication = match value.as_ref() {
+                    "sql" => Authentication::Sql,
+                    "azure_cli" => Authentication::AzureCli,
+                    _ => return Err(Error::driver("auth must be sql or azure_cli")),
+                }
+            }
             "encrypt" => config.encryption(match value.as_ref() {
                 "true" | "required" => EncryptionLevel::Required,
                 "false" | "off" => EncryptionLevel::Off,
@@ -157,6 +168,24 @@ fn parse_url(input: &str, database: Option<&str>) -> Result<(Config, bool)> {
             _ => return Err(Error::driver(format!("unknown MSSQL option: {key}"))),
         }
     }
+    match authentication {
+        Authentication::Sql if user.is_empty() => {
+            return Err(Error::driver("MSSQL requires a SQL authentication user"));
+        }
+        Authentication::Sql => {
+            config.authentication(AuthMethod::sql_server(user, password.unwrap_or_default()))
+        }
+        Authentication::AzureCli if !user.is_empty() || password.is_some() => {
+            return Err(Error::driver(
+                "MSSQL Azure CLI authentication does not accept a user or password",
+            ));
+        }
+        Authentication::AzureCli => {
+            if ca.is_none() && !trust {
+                config.trust_webpki_roots();
+            }
+        }
+    }
     if trust && ca.is_some() {
         return Err(Error::driver(
             "trust_server_certificate and sslrootcert cannot be combined",
@@ -168,12 +197,20 @@ fn parse_url(input: &str, database: Option<&str>) -> Result<(Config, bool)> {
     if let Some(ca) = ca {
         config.trust_cert_ca(ca);
     }
-    Ok((config, name.is_empty()))
+    Ok((config, authentication, name.is_empty()))
 }
 
-async fn open(config: &Config) -> Result<Connection> {
+async fn open(config: &Config, authentication: Authentication) -> Result<Connection> {
     tokio::time::timeout(crate::CONNECT_TIMEOUT, async {
         let mut config = config.clone();
+        if authentication == Authentication::AzureCli {
+            let credential = AzureCliCredential::new(None).map_err(Error::driver)?;
+            let token = credential
+                .get_token(&["https://database.windows.net/.default"], None)
+                .await
+                .map_err(Error::driver)?;
+            config.authentication(AuthMethod::aad_token(token.token.secret()));
+        }
         for _ in 0..3 {
             let tcp = TcpStream::connect(config.get_addr())
                 .await
@@ -197,10 +234,11 @@ async fn open(config: &Config) -> Result<Connection> {
 
 impl MsSqlAdapter {
     pub async fn connect(url: &str, database: Option<&str>) -> Result<Self> {
-        let (config, list_databases) = parse_url(url, database)?;
-        let connection = open(&config).await?;
+        let (config, authentication, list_databases) = parse_url(url, database)?;
+        let connection = open(&config, authentication).await?;
         Ok(Self {
             config,
+            authentication,
             connection: Mutex::new(Some(connection)),
             list_databases,
         })
@@ -209,7 +247,7 @@ impl MsSqlAdapter {
     async fn metadata(&self, sql: &str, params: &[&dyn ToSql]) -> Result<Vec<Row>> {
         let mut slot = self.connection.lock().await;
         if slot.is_none() {
-            *slot = Some(open(&self.config).await?);
+            *slot = Some(open(&self.config, self.authentication).await?);
         }
         let result = rows(slot.as_mut().expect("connected"), sql, params).await;
         if result.is_err() {
@@ -241,7 +279,7 @@ impl MsSqlAdapter {
             *slot = Some(tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(Error::Cancelled),
-                result = open(&self.config) => result?,
+                result = open(&self.config, self.authentication) => result?,
             });
         }
         let client = slot.as_mut().expect("connected");
@@ -674,7 +712,7 @@ impl Adapter for MsSqlAdapter {
         let work = async {
             // SHOWPLAN is connection-scoped. A dedicated connection makes cleanup
             // automatic on error or cancellation and preserves the user's session.
-            let mut client = open(&config).await?;
+            let mut client = open(&config, self.authentication).await?;
             client
                 .simple_query("SET SHOWPLAN_XML ON")
                 .await
@@ -863,7 +901,7 @@ impl Adapter for MsSqlAdapter {
     async fn indexes(&self, schema: &str, relation: &str) -> Result<Vec<IndexNode>> {
         let mut slot = self.connection.lock().await;
         if slot.is_none() {
-            *slot = Some(open(&self.config).await?);
+            *slot = Some(open(&self.config, self.authentication).await?);
         }
         let result = index_rows(slot.as_mut().expect("connected"), schema, relation).await;
         if result.is_err() {
@@ -1021,16 +1059,45 @@ mod tests {
             .is_err()
         );
         assert!(parse_url("mssql://sa:secret@localhost/db?unknown=true", None).is_err());
-        let (config, list) =
+        let (config, authentication, list) =
             parse_url("mssql://sa:p%40ss@[::1]:1434/a%20b?encrypt=true", None).unwrap();
+        assert_eq!(authentication, Authentication::Sql);
         assert_eq!(config.get_addr(), "::1:1434");
         assert!(!list);
-        assert!(parse_url("mssql://sa:secret@localhost", None).unwrap().1);
+        assert!(parse_url("mssql://sa:secret@localhost", None).unwrap().2);
         assert!(
             !parse_url("mssql://sa:secret@localhost", Some("app"))
                 .unwrap()
-                .1
+                .2
         );
+    }
+
+    #[test]
+    fn validates_azure_cli_authentication_without_credentials() {
+        let (_, authentication, list) = parse_url(
+            "mssql://server.database.windows.net/db?auth=azure_cli",
+            None,
+        )
+        .unwrap();
+        assert_eq!(authentication, Authentication::AzureCli);
+        assert!(!list);
+        for url in [
+            "mssql://user@server/db?auth=azure_cli",
+            "mssql://:password@server/db?auth=azure_cli",
+            "mssql://server/db?auth=azure_cli&auth=sql",
+            "mssql://server/db?auth=invalid",
+            "mssql://server/db",
+        ] {
+            assert!(parse_url(url, None).is_err(), "{url}");
+        }
+        assert!(
+            parse_url(
+                "mssql://server/db?auth=azure_cli&trust_server_certificate=true",
+                None
+            )
+            .is_ok()
+        );
+        assert!(parse_url("mssql://server/db?auth=azure_cli&sslrootcert=ca.pem", None).is_ok());
     }
 
     #[test]
