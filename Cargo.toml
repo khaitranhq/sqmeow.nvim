@@ -11,6 +11,8 @@ repository = "https://github.com/2giosangmitom/sqmeow.nvim"
 
 [workspace.dependencies]
 async-trait = "0.1"
+azure_core = "1.0"
+azure_identity = { version = "1.0", features = ["tokio"] }
 sqmeow-db = { path = "crates/sqmeow-db" }
 sqmeow-adapters = { path = "crates/sqmeow-adapters" }
 
@@ -61,7 +63,7 @@ clickhouse = { version = "0.15", default-features = false, features = [
   "rustls-tls-native-roots",
 ] }
 oracledb = "26.0.0-beta.5"
-tiberius = { version = "0.13", default-features = false, features = ["rustls", "tds73", "chrono"] }
+tiberius = { version = "0.13", default-features = false, features = ["rustls", "rustls-webpki-roots", "tds73", "chrono"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
 sqlparser = { version = "0.64", default-features = false, features = ["std", "visitor"] }
