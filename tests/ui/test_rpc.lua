@@ -59,6 +59,36 @@ T['engine']['restarts'] = function()
   eq(rpc.info().pid ~= pid, true)
 end
 
+T['engine']['appends stderr to the configured path across restarts'] = function()
+  local config = require('sqmeow.config')
+  local previous = config.get()
+  local root = vim.fn.tempname()
+  config.apply({ core = { path = root } })
+  local stderr
+  helpers.stub(require('sqmeow.server.install'), 'resolve', function()
+    return '/fake/engine', 'development'
+  end)
+  helpers.stub(vim.fn, 'jobstart', function(_, opts)
+    stderr = opts.on_stderr
+    return 123
+  end)
+  helpers.stub(vim, 'rpcrequest', function()
+    return {}
+  end)
+
+  rpc.start()
+  stderr(123, { 'first', '', 'second' })
+  rpc.restart()
+  stderr(123, { 'third' })
+  local path = require('sqmeow.core.paths').engine_log()
+  eq(path, vim.fs.joinpath(root, 'engine.log'))
+  eq(vim.fn.readfile(path), { 'first', 'second', 'third' })
+  eq(vim.uv.fs_stat(path).mode % 512, 384)
+
+  config.current = previous
+  vim.fn.delete(root, 'rf')
+end
+
 -- Subscriptions outlive a case.
 local unsubscribes = {}
 

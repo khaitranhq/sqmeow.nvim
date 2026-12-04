@@ -41,6 +41,12 @@ function M.connections()
   return vim.fs.joinpath(M.root(), 'connections.json')
 end
 
+--- Returns the path to the engine stderr log.
+---@return string # Absolute path to `engine.log`.
+function M.engine_log()
+  return vim.fs.joinpath(M.root(), 'engine.log')
+end
+
 --- Returns where scratchpads are stored.
 ---@return string # Absolute path to the `scratch` directory.
 function M.scratch()

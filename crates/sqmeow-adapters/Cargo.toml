@@ -9,6 +9,8 @@ repository.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+azure_core.workspace = true
+azure_identity.workspace = true
 sqmeow-db.workspace = true
 
 bigdecimal.workspace = true

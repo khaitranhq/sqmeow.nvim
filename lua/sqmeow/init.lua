@@ -100,6 +100,7 @@
 ---   postgres://user:password@localhost:5432/app
 ---   mysql://user:password@localhost:3306/app
 ---   mssql://sa:password@localhost:1433/master
+---   mssql://server.database.windows.net/database?auth=azure_cli
 ---   sqlite:/absolute/path/app.db
 ---   duckdb:/absolute/path/app.duckdb
 ---   redis://localhost:6379/0
@@ -112,6 +113,13 @@
 --- In URLs, percent-encode reserved characters in credentials, writing `@`
 --- as `%40` for example. The input form and the project field loader do this
 --- encoding for you, so it only matters for hand-written URLs.
+--- For MSSQL Azure CLI authentication, run `az login` first and use
+--- `auth=azure_cli` without a user or password. A fresh Azure SQL token is
+--- requested for each connection or reconnect. TLS certificate and hostname
+--- verification remain enabled. If your server uses a private CA, set
+--- `sslrootcert=/path/to/ca.pem`. Only on a trusted network, explicitly set
+--- `trust_server_certificate=true` to disable both checks; never use this
+--- option for untrusted servers. SQL authentication remains the default.
 --- For Redis Cluster or Sentinel, connect through a URL with `redis+cluster://`
 --- or `redis+sentinel://`; project TOML has no separate fields for these modes.
 ---@tag sqmeow-connecting
