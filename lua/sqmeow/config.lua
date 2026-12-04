@@ -19,7 +19,7 @@ M.defaults = {
   core = {
     -- The directory the plugin keeps its files in.
     path = vim.fs.joinpath(vim.fn.stdpath('data'), 'sqmeow'),
-    -- One of 'error', 'warn', 'info', 'debug', 'trace'.
+    -- One of 'error', 'warn', 'info', 'debug', 'trace'. Engine messages append to core.path/engine.log.
     log_level = 'warn',
   },
 

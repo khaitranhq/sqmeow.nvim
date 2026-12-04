@@ -59,6 +59,25 @@ local function record(line)
   end
 end
 
+local function append_log(path, lines)
+  if #lines == 0 then
+    return
+  end
+  if not pcall(vim.fn.mkdir, vim.fs.dirname(path), 'p') then
+    return
+  end
+  local file = io.open(path, 'a')
+  if not file then
+    return
+  end
+  for _, line in ipairs(lines) do
+    file:write(line, '\n')
+  end
+  file:close()
+  -- Engine messages may include database connection details.
+  pcall(vim.uv.fs_chmod, path, 384)
+end
+
 local function forget(job)
   -- Only the current engine's exit clears the state.
   if channel == job then
@@ -109,6 +128,7 @@ function M.start()
 
   local install = require('sqmeow.server.install')
   local config = require('sqmeow.config').get()
+  local log_path = require('sqmeow.core.paths').engine_log()
 
   local path, source = install.resolve()
   if not path then
@@ -125,15 +145,18 @@ function M.start()
     rpc = true,
     env = { SQMEOW_LOG = config.core.log_level },
     on_stderr = function(_, lines)
+      local received = {}
       for _, line in ipairs(lines) do
         if line ~= '' then
           record(line)
+          table.insert(received, line)
           -- Only genuine failures interrupt the user; the rest waits in the log.
           if line:find('ERROR', 1, true) then
             warn(line)
           end
         end
       end
+      append_log(log_path, received)
     end,
     on_exit = function(job, code)
       on_exit(job, code)
