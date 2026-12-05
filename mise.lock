@@ -6,6 +6,7 @@ lockfile_version = 4
 version = "0.32.0"
 backend = "aqua:Kampfkarren/selene"
 specifiers = ["0.32"]
+unsupported_platforms = ["linux-arm64"]
 
 [tools."aqua:Kampfkarren/selene"."platforms.linux-x64"]
 checksum = "sha256:d3773393578580074386e69337d35b7acddfbaa9fc38964c07fa3e28436ade9b"
